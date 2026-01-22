@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+//Mengelola pendaftaran driver, pemesanan, dan sistem escrow pembayaran.
+
+contract DecentralizedRideSharing {
+
+    //Status utama perjalanan
+    enum RideStatus { Requested, Accepted, Funded, Started, CompletedByDriver, Finalized, Cancelled }
+
+    struct Driver {
+        string name;
+        string licensePlate;
+        string vehicleType;
+        uint256 ratePerKm;
+        bool isRegistered;
+    }
+
+    struct Ride {
+        address payable rider;
+        address payable driver;
+        string pickup;
+        string destination;
+        uint256 price;
+        string notes;
+        RideStatus status;
+    }
+
+    mapping(address => Driver) public drivers;
+    mapping(uint256 => Ride) public rides;
+    uint256 public rideCounter;
+
+    //Events untuk notifikasi di front end
+    event DriverRegistered(address indexed driverAddress, string name);
+    event RideRequested(uint256 rideId, address indexed rider, uint256 price);
+    event RideAccepted(uint256 rideId, address indexed driver);
+    event RideFunded(uint256 rideId, uint256 amount);
+    event RideFinalized(uint256 rideId, address indexed driver, uint256 amount);
+
+    //Mendaftarkan alamat wallet driver
+
+    function registerDriver(
+        string memory _name, 
+        string memory _plate, 
+        string memory _type, 
+        uint256 _rate
+    ) public {
+        require(!drivers[msg.sender].isRegistered, "Driver sudah terdaftar.");
+        
+        drivers[msg.sender] = Driver({
+            name: _name,
+            licensePlate: _plate,
+            vehicleType: _type,
+            ratePerKm: _rate,
+            isRegistered: true
+        });
+
+        emit DriverRegistered(msg.sender, _name);
+    }
+
+    //Mengambil data profil pengemudi.
+
+    function getDriver(address _driverAddress) public view returns (Driver memory) {
+        return drivers[_driverAddress];
+    }
+
+    //Penumpang membuat pesanan.
+
+    function requestRide(
+        string memory _pickup, 
+        string memory _dest, 
+        uint256 _price, 
+        string memory _notes
+    ) public {
+        rideCounter++;
+        rides[rideCounter] = Ride({
+            rider: payable(msg.sender),
+            driver: payable(address(0)),
+            pickup: _pickup,
+            destination: _dest,
+            price: _price,
+            notes: _notes,
+            status: RideStatus.Requested
+        });
+
+        emit RideRequested(rideCounter, msg.sender, _price);
+    }
+
+    //Pengemudi menerima pesanan.
+    function acceptRide(uint256 _rideId) public {
+        require(drivers[msg.sender].isRegistered, "Hanya driver terdaftar yang bisa menerima.");
+        require(rides[_rideId].status == RideStatus.Requested, "Pesanan tidak tersedia.");
+        
+        rides[_rideId].driver = payable(msg.sender);
+        rides[_rideId].status = RideStatus.Accepted;
+
+        emit RideAccepted(_rideId, msg.sender);
+    }
+
+    //Penumpang membayar ke smart contract.
+
+    function fundRide(uint256 _rideId) public payable {
+        Ride storage ride = rides[_rideId];
+        require(msg.sender == ride.rider, "Hanya penumpang yang bisa membayar.");
+        require(ride.status == RideStatus.Accepted, "Pesanan belum diterima driver.");
+        require(msg.value == ride.price, "Jumlah ETH harus sesuai harga kesepakatan.");
+
+        ride.status = RideStatus.Funded;
+        emit RideFunded(_rideId, msg.value);
+    }
+
+    //Pengemudi memulai perjalanan.
+    function startRide(uint256 _rideId) public {
+        require(msg.sender == rides[_rideId].driver, "Hanya driver yang bisa memulai.");
+        require(rides[_rideId].status == RideStatus.Funded, "Dana belum masuk ke escrow.");
+        
+        rides[_rideId].status = RideStatus.Started;
+    }
+
+    //Pengemudi konfirmasi bahwa perjalanan selesai.
+     
+    function completeRide(uint256 _rideId) public {
+        require(msg.sender == rides[_rideId].driver, "Hanya driver yang bisa menyelesaikan.");
+        require(rides[_rideId].status == RideStatus.Started, "Perjalanan belum dimulai.");
+        
+        rides[_rideId].status = RideStatus.CompletedByDriver;
+    }
+
+    //Penumpang melakukan konfirmasi sudah tiba yang memicu transfer dana ke driver.
+    function confirmArrival(uint256 _rideId) public {
+        Ride storage ride = rides[_rideId];
+        require(msg.sender == ride.rider, "Hanya penumpang yang bisa konfirmasi.");
+        require(ride.status == RideStatus.CompletedByDriver, "Driver belum menyelesaikan perjalanan.");
+
+        ride.status = RideStatus.Finalized;
+        
+        // Transfer dana ke Driver
+        (bool success, ) = ride.driver.call{value: ride.price}("");
+        require(success, "Transfer dana gagal.");
+
+        emit RideFinalized(_rideId, ride.driver, ride.price);
+    }
+
+    //Pembatalan pesanan sebelum perjalanan dimulai.
+    function cancelRide(uint256 _rideId) public {
+        Ride storage ride = rides[_rideId];
+        require(msg.sender == ride.rider || msg.sender == ride.driver, "Akses ditolak.");
+        require(ride.status == RideStatus.Requested || ride.status == RideStatus.Accepted || ride.status == RideStatus.Funded, "Tidak bisa dibatalkan pada tahap ini.");
+
+        // Jika sudah Funded, kembalikan uang ke Penumpang
+        if (ride.status == RideStatus.Funded) {
+            (bool success, ) = ride.rider.call{value: ride.price}("");
+            require(success, "Refund gagal.");
+        }
+
+        ride.status = RideStatus.Cancelled;
+    }
+}
