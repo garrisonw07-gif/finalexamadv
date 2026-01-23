@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RideSharing Blockchain Dashboard</title>
+    <style>
+        :root { --primary: #f6851b; --secondary: #007bff; --success: #28a745; --bg: #f4f7f6; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: var(--bg); margin: 0; padding: 20px; color: #333; }
+        .container { max-width: 1000px; margin: auto; background: white; padding: 30px; border-radius: 15px; box-shadow: 0 10px 25px rgba(0,0,0,0.05); }
+        .status-card { background: #f8f9fa; border-radius: 10px; padding: 15px; margin-bottom: 25px; border-left: 5px solid var(--primary); }
+        #userAcc { font-family: monospace; font-weight: bold; color: #555; word-break: break-all; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 25px; margin-bottom: 30px; }
+        .table-wrapper { background: white; border: 1px solid #eee; border-radius: 8px; overflow: hidden; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { padding: 12px 15px; text-align: left; border-bottom: 1px solid #eee; }
+        .btn-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+        button { padding: 12px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s; font-size: 13px; }
+        .btn-connect { background: var(--primary); color: white; width: 100%; font-size: 16px; margin-bottom: 15px; }
+        #loadingOverlay {
+            display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255,255,255,0.9); z-index: 9999; justify-content: center; align-items: center; flex-direction: column;
+        }
+        .spinner { border: 4px solid #f3f3f3; border-top: 4px solid var(--primary); border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin-bottom: 15px; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+<div id="loadingOverlay">
+    <div class="spinner"></div>
+    <div id="loadingMsg">Menghubungi Blockchain...</div>
+</div>
+
+<div class="container">
+    <h2>RideSharing </h2>
+    <p style="color: #666; margin-bottom: 20px;"> <strong> </strong></p>
+
+    <button class="btn-connect" onclick="connectWallet()" id="connBtn">1. Hubungkan MetaMask</button>
+
+    <div class="status-card">
+        <p><strong>Status:</strong> <span id="status">Belum Terhubung</span></p>
+        <p><strong>Wallet:</strong> <span id="userAcc">0x...</span></p>
+    </div>
+
+    <div class="grid">
+        <div class="table-wrapper">
+            <h3>Daftar Pengemudi</h3>
+            <table id="driverTable">
+                <thead><tr><th>Nama</th><th>Status</th></tr></thead>
+                <tbody><tr><td colspan="2" style="text-align:center">Data Kosong</td></tr></tbody>
+            </table>
+        </div>
+        <div class="table-wrapper">
+            <h3>Log Pesanan (Escrow)</h3>
+            <table id="orderTable">
+                <thead><tr><th>ID</th><th>Status</th><th>Biaya</th></tr></thead>
+                <tbody><tr><td colspan="3" style="text-align:center">Belum ada pesanan</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <h3>Aksi Utama</h3>
+    <div class="btn-group">
+        <button style="background:#007bff; color:white" onclick="daftarDriver()">Register (Driver)</button>
+        <button style="background:#ffc107" onclick="buatPesanan()">Request & Fund (0.01 ETH)</button>
+        <button style="background:#28a745; color:white" onclick="terimaRide()">Accept (Driver)</button>
+        <button style="background:#17a2b8; color:white" onclick="selesaiRide()">Complete (Driver)</button>
+        <button style="background:#6c757d; color:white" onclick="konfirmasiRide()">Confirm (Passenger)</button>
+    </div>
+</div>
+
+<script type="module">
+    import { ethers } from "https://cdnjs.cloudflare.com/ajax/libs/ethers/6.7.0/ethers.min.js";
+
+    const CONTRACT_ADDRESS = "0xe507274FedFF2298CBa5B50b4b01F6C82Af4d193"; 
+    
+    const ABI = [
+        "function registrasiPengemudi(string _nama) public",
+        "function buatPesanan() public payable",
+        "function terimaPesanan(uint256 _id) public",
+        "function selesaikanPerjalanan(uint256 _id) public",
+        "function konfirmasiSelesai(uint256 _id) public",
+        "function totalPesanan() view returns (uint256)",
+        "function pesananPerjalanan(uint256) view returns (address penumpang, address pengemudi, uint256 biaya, bool pesananDiterima, bool perjalananSelesai, bool konfirmasiPenumpang, bool danaTerkirim)"
+    ];
+
+    let contract;
+    const loader = document.getElementById("loadingOverlay");
+
+    function toggleLoader(show, msg = "") {
+        document.getElementById("loadingMsg").innerText = msg;
+        loader.style.display = show ? "flex" : "none";
+    }
+
+    window.connectWallet = async () => {
+        if (!window.ethereum) return alert("Install MetaMask!");
+        try {
+            const provider = new ethers.BrowserProvider(window.ethereum);
+            const signer = await provider.getSigner();
+            
+            // PERBAIKAN: Gunakan ethers.getAddress untuk mencegah bad address checksum
+            const formattedAddress = ethers.getAddress(CONTRACT_ADDRESS);
+            contract = new ethers.Contract(formattedAddress, ABI, signer);
+            
+            document.getElementById("userAcc").innerText = await signer.getAddress();
+            document.getElementById("status").innerText = "Terhubung ke Sepolia";
+            document.getElementById("connBtn").innerText = "Wallet Connected";
+            await refreshData();
+        } catch (e) { alert("Error: " + e.message); }
+    };
+
+    async function refreshData() {
+        try {
+            const count = await contract.totalPesanan();
+            const oBody = document.querySelector("#orderTable tbody");
+            oBody.innerHTML = "";
+            for(let i = 1; i <= count; i++) {
+                const p = await contract.pesananPerjalanan(i);
+                let s = p.danaTerkirim ? "Dana Cair" : (p.perjalananSelesai ? "Menunggu Konfirmasi" : (p.pesananDiterima ? "Proses" : "Menunggu Driver"));
+                oBody.innerHTML += `<tr><td>#${i}</td><td>${s}</td><td>${ethers.formatEther(p.biaya)} ETH</td></tr>`;
+            }
+        } catch (e) { console.error(e); }
+    }
+
+    const handleTx = async (msg, func) => {
+        try {
+            toggleLoader(true, msg);
+            const tx = await func();
+            await tx.wait();
+            alert("Berhasil!");
+            await refreshData();
+        } catch (e) { alert("Gagal: " + (e.reason || e.message)); }
+        finally { toggleLoader(false); }
+    };
+
+    window.daftarDriver = () => handleTx("Mendaftarkan Pengemudi...", () => contract.registrasiPengemudi("Gerry"));
+    window.buatPesanan = () => handleTx("Mengirim Dana ke Escrow...", () => contract.buatPesanan({ value: ethers.parseEther("0.01") }));
+    window.terimaRide = () => handleTx("Menerima Pesanan...", () => contract.terimaPesanan(1));
+    window.selesaiRide = () => handleTx("Melaporkan Trip Selesai...", () => contract.selesaikanPerjalanan(1));
+    window.konfirmasiRide = () => handleTx("Cairkan Dana ke Driver...", () => contract.konfirmasiSelesai(1));
+</script>
+</body>
+</html>
